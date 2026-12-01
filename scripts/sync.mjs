@@ -9,7 +9,7 @@
 //   node scripts/sync.mjs --remote [--check] [--dry-run]
 //   node scripts/sync.mjs <repo-path> [--check] [--dry-run] [--init-prefix <PREFIX>]
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,20 +17,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const workflowRoot = resolve(here, '..');
 const codingRoot = resolve(workflowRoot, '..');
 
-let KNOWN_REPOS = [
-  'FluentOverlay',
-  'Fluent-Studio-Website',
-  'FluentTimer',
-  'TokenHUD',
-  'Fluent-Studio-Atlas',
-  'AI-Cortex',
-];
-try {
-  const cfg = JSON.parse(readFileSync(join(here, 'ticket.config.json'), 'utf8'));
-  if (Array.isArray(cfg.knownRepos)) {
-    KNOWN_REPOS = cfg.knownRepos.filter((r) => r !== 'AI-Dev-Workflow');
-  }
-} catch {}
+let KNOWN_REPOS = [];
+for (const cfgName of ['ticket.config.local.json', 'ticket.config.json']) {
+  try {
+    const cfg = JSON.parse(readFileSync(join(here, cfgName), 'utf8'));
+    if (Array.isArray(cfg.knownRepos) && cfg.knownRepos.length > 0) {
+      KNOWN_REPOS = cfg.knownRepos.filter((r) => r !== 'AI-Dev-Workflow');
+      break;
+    }
+  } catch {}
+}
 
 const MANIFEST = 'scripts/workflow-manifest.json';
 
@@ -42,6 +38,8 @@ const opts = {
   bundleOnly: false,
   dryRun: false,
   ensureInvariants: false,
+  ensureIgnore: false,
+  universal: false,
   initPrefix: '',
   remote: false,
   upstream: 'AaronPG095/AI-Dev-Workflow',
@@ -54,6 +52,8 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--bundle-only') opts.bundleOnly = true;
   else if (a === '--dry-run' || a === '-DryRun') opts.dryRun = true;
   else if (a === '--ensure-invariants' || a === '-EnsureInvariants') opts.ensureInvariants = true;
+  else if (a === '--ensure-ignore' || a === '-EnsureIgnore') opts.ensureIgnore = true;
+  else if (a === '--universal' || a === '-Universal') opts.universal = true;
   else if (a === '--remote' || a === '-Remote') opts.remote = true;
   else if (a === '--upstream' || a === '-Upstream') opts.upstream = args[++i] || opts.upstream;
   else if (a === '--branch' || a === '-Branch') opts.branch = args[++i] || opts.branch;
@@ -159,29 +159,41 @@ function disablePullRequestTrigger(text) {
   );
 }
 
-export function renderDevProcessSection({ prefix, noNewFilesUnder = ['src'], maxChangedLines = 40 }) {
+export function renderDevProcessSection({ prefix, noNewFilesUnder = ['src'], maxChangedLines = 40, universal = false }) {
   const folders = noNewFilesUnder.map(f => `\`${f}/\``).join(', ');
+  const cli = universal ? 'adw' : 'node scripts/ticket.mjs';
   return [
     '## Development process (every AI: Claude, Codex, Gemini/Antigravity, Cursor)',
     '',
     `Non-trivial changes follow these six steps. Only trivial changes with at most ${maxChangedLines} changed lines, no new files under ${folders}, and no managed workflow changes may skip them. Label those PRs \`no-plan\`.`,
     '',
-    '1. **Plan.** Investigate read-only and propose a plan. Wait for approval before changing code, and quote it under Notes in the plan.',
-    `2. **Plan doc.** Copy \`docs/plans/_template.plan.md\` to \`docs/plans/${prefix}-Plan-<Topic>-<YYYY-MM>.plan.md\` or scaffold with \`node scripts/ticket.mjs new "<Topic>" [--type Feature] [--appetite S|M|L] [--version <ver>] [--impact none|patch|minor|major] [--branch]\`. The title reads \`<Plan|Debug|Ask> - <Type>: <Title>\` (for example \`Plan - Feature: Smart Shortcut Suggestions\`); optionally set \`priority\`, \`state\`, \`due\`, \`appetite\`, \`version\`, and \`impact\` in the frontmatter. Acceptance criteria and Steps are \`- [ ]\` checkboxes. A plan bigger than one PR is split into separate plans, one per PR.`,
-    `3. **Ticket.** Run \`node scripts/ticket.mjs create <plan> --agent <Claude|Codex|Gemini|Other>\`. In Notion mode, it creates the Notion Task (${prefix} prefix, To Do, \`Task Lane = Development\`, a stable \`Dev Ticket Key\`, \`Target Version\` when \`version\` is set, plus any explicit priority, state and real deadline (\`due\`); no Focus Slot or scheduling Date) and writes its URL into the plan; in local mode (\`tracker: "local"\`), it records \`local://<key>\`. Creation queries the stable key first in Notion mode and restores an existing canonical URL without changing the Task. Preserve \`devTicketKey\` when renaming a plan. Do not run concurrent creates for the same plan.`,
-    '4. **Implement.** Create a branch, commit the plan on it, and run `node scripts/ticket.mjs start [<plan>]` (Task → Doing and Started At; records the branch and worktree in the plan).',
-    '   - Cold start / resume: run `node scripts/ticket.mjs prime` for a compact session context primer with numbered `[#]` checkboxes, `node scripts/ticket.mjs resume` for handoff state, or `node scripts/ticket.mjs overview` for multi-repo status.',
-    '   - Tick each checkbox as soon as it is done with zero tokens: `node scripts/ticket.mjs tick <#|query> [--verified <evidence>]`. A ticked acceptance criterion ends with concise `verified: <how it was checked and the result>` evidence (one line, no raw terminal dumps); never tick one you have not verified.',
-    '   - Never delete a checkbox. Anything you will not do stays unticked and ends with `deferred: <reason>` via `node scripts/ticket.mjs defer <#|query> --reason <why>`.',
-    '   - Record architectural choices in `docs/decisions/` with `node scripts/ticket.mjs adr "<Title>"`. Search past decisions and notes with `node scripts/ticket.mjs recall "<query>" [--fleet]`. Manage release trains in versioned repos with `node scripts/ticket.mjs release [status|notes|closeout|init] [<version>]`. Manage isolated worktrees cleanly with `node scripts/ticket.mjs wt [list|new|prune] [--fleet]`. Run `node scripts/ticket.mjs doctor [--fleet]` for fleet diagnostic health. Progress lives in the plan; do not post progress to Notion.',
-    '   - **Before you stop** (end of session, usage limit, handing over), run `node scripts/ticket.mjs handoff --agent <you> --done "<done>" --next "<step>" [--open "<questions>"]` (or `log`) and commit the plan. To continue someone else\'s work, run `node scripts/ticket.mjs resume`, read the plan fully, and resume at the first unticked step.',
-    '5. **Review.** Before closing out, run `node scripts/ticket.mjs pack [<plan>] [--test]` (0 LLM tokens, embeds test results with `--test`) to generate a compact review digest (plan criteria, hygiene check, and filtered diff). Every non-trivial PR-sized plan **MUST** undergo an **independent sub-agent, fresh-session, or second-model review** (`requireReview: true`, `allowSelfReview: false` by default) checking plan fidelity, regressions, and verification honesty using the `quick-review` skill, then stamp the result with `node scripts/ticket.mjs review [<plan>] --agent <reviewer-client> --reviewer-id <subagent-id> --verdict <pass|warn|block> --summary "<findings>"` (`--reviewer-id` may be omitted only when `--agent` differs from the implementing agent). A `block` verdict fails close-out until resolved.',
-    '6. **Finish.** You are done only when `node scripts/ticket.mjs check [<plan>]` passes. Open the PR and ship in one command: `node scripts/ticket.mjs pr [--verify] [--auto] [--draft]` (or open manually with the template filled in and run `node scripts/ticket.mjs ship [<plan>] --pr <url>`). Merge via `node scripts/ticket.mjs merge [<plan>]` (merges the PR and closes the Task locally with zero Actions minutes) or let `ticket-done.yml` close the Task on merge; never set a Task to Done before the PR merges.',
+    '1. **Plan.** Investigate read-only, propose a plan, wait for approval, and quote it under Notes (use `blueprint` for multi-PR initiatives). Before requesting plan approval on every new project, offer `grill-me` (one question at a time), `grill-me-list` (batch), or continue. Offer again at consequential decisions and name the decision.',
+    `2. **Plan doc.** Create \`docs/plans/${prefix}-Plan-<Topic>-<YYYY-MM>.plan.md\` via \`${cli} new "<Topic>"\` (one PR per plan; split if larger).`,
+    `3. **Ticket.** Run \`${cli} create <plan> --agent <Claude|Codex|Gemini|Other>\` (${prefix} prefix, To Do, Development, stable \`Dev Ticket Key\` / \`local://\`). Preserve \`devTicketKey\` on rename; never run concurrent creates.`,
+    `4. **Implement.** Branch, commit plan, run \`${cli} start [<plan>]\`. Use \`prime\`/\`resume\` on cold starts, \`context-gatekeeper\` (\`run_compact\` + \`fetch_chunk\`; \`repo_map\` → \`symbol_outline\` → \`read_symbol\`) for verbose output or large files, and \`tick\`/\`defer\` (never delete checkboxes). Progress stays in the plan; run \`handoff\` before stopping.`,
+    `5. **Review.** Run \`${cli} pack [<plan>] [--test]\`, complete a mandatory independent review (\`requireReview: true\`, \`allowSelfReview: false\`) using \`quick-review\`, and stamp \`review --agent <client> --reviewer-id <id> --verdict <pass|warn|block> --summary "..."\`.`,
+    `6. **Finish.** Run \`${cli} check [<plan>]\`, open/link PR (\`pr\` or \`ship --pr <url>\`), and \`merge\` (never mark Task Done pre-merge).`,
     '',
-    'If a `ticket.mjs` command fails (for example no `NOTION_TOKEN` in Notion mode), say so and stop at that step. Do not create or update the ticket another way. CI (`Plan check`) blocks a PR whose plan has open items, unverified criteria, a `block` review verdict, removed checkboxes or no ticket, and a `no-plan` PR that is not trivial.',
-    'Git pre-push guardrail: run `node scripts/ticket.mjs hook install` to prevent accidental direct pushes to protected branches (and run local `verify` before push when `prePushVerify` is configured).',
+    `If \`${universal ? 'adw' : 'ticket.mjs'}\` fails, stop and report. Detailed flags: \`dev-workflow\` skill & \`README.md\`.`,
+    universal
+      ? `Pre-push guardrail: \`adw hook install\`. Universal CLI: \`AI-Dev-Workflow\`.`
+      : 'Pre-push guardrail: `node scripts/ticket.mjs hook install`. Sync: `node scripts/sync.mjs --remote`.',
+  ].join('\n');
+}
+
+export function renderReusablePlanCheckWorkflow(branchesJson = '["main"]') {
+  return [
+    'name: Plan check',
     '',
-    'Upstream workflow & multi-repo sync: https://github.com/AaronPG095/AI-Dev-Workflow (`node scripts/sync.mjs --remote` or `scripts/sync-repos.ps1`).',
+    'on:',
+    '  pull_request:',
+    `    branches: ${branchesJson}`,
+    '    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]',
+    '',
+    'jobs:',
+    '  plan-check:',
+    '    uses: AaronPG095/AI-Dev-Workflow/.github/workflows/reusable-plan-check.yml@main',
+    '',
   ].join('\n');
 }
 
@@ -209,11 +221,36 @@ export function patchClaudeMd(existingText) {
   return `@AGENTS.md\n\n${normalized}\n`;
 }
 
+const MANAGED_IGNORE_HEADER = '# managed by AI-Dev-Workflow';
+const MANAGED_IGNORE_ENTRIES = [
+  '.agents/skills/',
+  '.claude/skills/',
+  'docs/plans/archive/',
+  'scripts/ticket.mjs',
+  'scripts/sync.mjs',
+  'scripts/ticket.test.mjs',
+];
+
+export function patchIgnoreFile(existingText = '') {
+  const normalized = (existingText || '').replace(/\r\n/g, '\n');
+  const lines = normalized ? normalized.split('\n') : [];
+  const existingSet = new Set(lines.map((l) => l.trim()));
+  const missing = MANAGED_IGNORE_ENTRIES.filter((entry) => !existingSet.has(entry));
+  if (!missing.length) return normalized.endsWith('\n') || !normalized ? normalized : `${normalized}\n`;
+  const out = [...lines];
+  while (out.length && out[out.length - 1] === '') out.pop();
+  if (out.length) out.push('');
+  if (!existingSet.has(MANAGED_IGNORE_HEADER)) out.push(MANAGED_IGNORE_HEADER);
+  out.push(...missing);
+  return `${out.join('\n')}\n`;
+}
+
 async function sync() {
   if (opts.bundleOnly && !opts.check)
     throw new Error('--bundle-only requires --check');
   const { manifest, files } = await loadBundle();
   const updates = [];
+  const removals = [];
 
   for (const rawRepo of opts.repos) {
     const repo = resolve(rawRepo);
@@ -246,6 +283,69 @@ async function sync() {
       updates.push({ repoName, path, destination, text: expected + '\n', missing: current === null });
     }
 
+    const isSelf = process.platform === 'win32'
+      ? repo.toLowerCase() === workflowRoot.toLowerCase()
+      : repo === workflowRoot;
+    const canonicalSelf = opts.bundleOnly && !opts.remote && isSelf;
+
+    if (opts.universal && !isSelf && !opts.bundleOnly) {
+      cfg.mode = 'universal';
+      if (Array.isArray(cfg.invariants?.mirrorDirs)) {
+        cfg.invariants.mirrorDirs = cfg.invariants.mirrorDirs.filter(
+          (pair) => !(Array.isArray(pair) && pair[0] === '.agents/skills' && pair[1] === '.claude/skills'),
+        );
+      }
+      compare('scripts/ticket.config.json', JSON.stringify(cfg, null, 2));
+      compare('.github/workflows/plan-check.yml', renderReusablePlanCheckWorkflow(branches));
+      for (const path of manifest.prefix) {
+        compare(path, files.get(path).replace(/\b[\w-]+-Plan-/g, () => prefix + '-Plan-'));
+      }
+      const agents = readNorm(join(repo, 'AGENTS.md')) || '';
+      compare('AGENTS.md', patchAgentsMd(agents, repoName, {
+        prefix,
+        noNewFilesUnder: cfg.noPlan?.noNewFilesUnder || ['src'],
+        maxChangedLines: cfg.noPlan?.maxChangedLines || 40,
+        universal: true,
+      }));
+      const claude = readNorm(join(repo, 'CLAUDE.md')) || '';
+      compare('CLAUDE.md', patchClaudeMd(claude));
+      for (const rel of [
+        'scripts/adw.mjs',
+        'scripts/ticket.mjs',
+        'scripts/sync.mjs',
+        'scripts/ticket.test.mjs',
+        'scripts/adw-hook.mjs',
+        'scripts/workflow-manifest.json',
+        'scripts/lib',
+        '.agents/skills/dev-workflow',
+        '.agents/skills/quick-review',
+        '.agents/skills/agentic-workflow',
+        '.claude/skills/dev-workflow',
+        '.claude/skills/quick-review',
+        '.claude/skills/agentic-workflow',
+      ]) {
+        const full = join(repo, rel);
+        if (rel === 'scripts/adw.mjs') {
+          const entry = lstatSync(full, { throwIfNoEntry: false });
+          if (!files.has(rel) || !entry?.isFile() || readNorm(full) !== norm(files.get(rel))) continue;
+        }
+        if (existsSync(full)) removals.push({ repo, repoName, rel, full });
+      }
+      const ignorePath = join(repo, '.ignore');
+      if (existsSync(ignorePath)) {
+        const lines = readFileSync(ignorePath, 'utf8')
+          .replace(/\r\n/g, '\n')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const managedSet = new Set([MANAGED_IGNORE_HEADER, ...MANAGED_IGNORE_ENTRIES]);
+        if (lines.every((l) => managedSet.has(l))) {
+          removals.push({ repo, repoName, rel: '.ignore', full: ignorePath });
+        }
+      }
+      continue;
+    }
+
     if (!configExists) {
       compare('scripts/ticket.config.json', JSON.stringify(cfg, null, 2));
     } else if (opts.ensureInvariants && !cfg.invariants) {
@@ -253,7 +353,6 @@ async function sync() {
       compare('scripts/ticket.config.json', JSON.stringify(cfg, null, 2));
     }
     for (const path of manifest.copy) compare(path, files.get(path));
-    const canonicalSelf = opts.bundleOnly && !opts.remote && repo === workflowRoot;
     for (const path of manifest.prefix)
       compare(path, canonicalSelf ? files.get(path) :
         files.get(path).replace(/\b[\w-]+-Plan-/g, () => prefix + '-Plan-'));
@@ -284,6 +383,9 @@ async function sync() {
     }));
     const claude = readNorm(join(repo, 'CLAUDE.md')) || '';
     compare('CLAUDE.md', patchClaudeMd(claude));
+    if (opts.ensureIgnore && !isSelf) {
+      compare('.ignore', patchIgnoreFile(readNorm(join(repo, '.ignore')) || ''));
+    }
   }
 
   // Validate all source and target inputs before changing a managed file.
@@ -296,9 +398,28 @@ async function sync() {
       if (!opts.dryRun) console.log('[UPDATED] ' + update.repoName + ': ' + update.path);
     }
   }
-  if (!updates.length) console.log('Workflow bundle is up to date.');
-  if (opts.check && updates.length) {
-    console.log('Detected ' + updates.length + ' drifted/missing managed files.');
+  for (const rem of removals) {
+    if (opts.check) {
+      console.log('[VENDORED] ' + rem.repoName + ': ' + rem.rel);
+    } else if (opts.dryRun) {
+      console.log('  [dry-run] remove ' + rem.full);
+    } else {
+      rmSync(rem.full, { recursive: true, force: true });
+      console.log('[REMOVED] ' + rem.repoName + ': ' + rem.rel);
+    }
+  }
+  if (!opts.check && !opts.dryRun && removals.length) {
+    const cleanedRepos = new Set(removals.map((r) => r.repo));
+    for (const r of cleanedRepos) {
+      for (const emptyRel of ['.agents/skills', '.claude/skills', '.agents', '.claude']) {
+        const d = join(r, emptyRel);
+        if (existsSync(d) && readdirSync(d).length === 0) rmSync(d, { recursive: true, force: true });
+      }
+    }
+  }
+  if (!updates.length && !removals.length) console.log('Workflow bundle is up to date.');
+  if (opts.check && (updates.length || removals.length)) {
+    console.log('Detected ' + (updates.length + removals.length) + ' drifted/missing/vendored managed files.');
     process.exitCode = 1;
   }
 }

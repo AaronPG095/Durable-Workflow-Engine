@@ -13,12 +13,13 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
-const url = 'https://www.notion.so/40a0b9c6786f817fab0ff2059ad410e3';
+const url = 'https://www.notion.so/00000000000000000000000000000001';
 
 const defaultNotionConfig = {
   prefix: 'FO',
@@ -196,7 +197,7 @@ if (github) {
 }
 
 const empty = { body: { results: [], has_more: false } };
-const created = { body: { url, id: '40a0b9c6786f817fab0ff2059ad410e3' } };
+const created = { body: { url, id: '00000000000000000000000000000001' } };
 const repository = { url: 'https://github.com/example/repo' };
 const planFilename = 'docs/plans/FO-Plan-Test.plan.md';
 const changedPlan = { filename: planFilename, status: 'added' };
@@ -412,7 +413,7 @@ test('ship refuses to write to a Task with mismatched identity', (t) => {
     { ...valid, parent: { ...valid.parent, data_source_id: defaultNotionConfig.projectPageId } },
     ...Object.entries({
       'Dev Ticket Key': { rich_text: [{ plain_text: 'FO:Other-Plan' }] },
-      'Task Lane': { select: { name: 'Life OS' } },
+      'Task Lane': { select: { name: 'Engineering' } },
       Project: { relation: [] },
       Description: { rich_text: [{ plain_text: `ADW plan: ${planFilename}\n\nPlan: docs/plans/FO-Plan-Other.plan.md` }] },
     }).map(([key, value]) => ({ ...valid, properties: { ...valid.properties, [key]: value } })),
@@ -793,13 +794,13 @@ test('sync.mjs patches AGENTS.md Development process section while preserving su
   if (!existsSync(join(scripts, 'sync.mjs')))
     return t.skip('sync.mjs only present in upstream AI-Dev-Workflow repo');
   const { patchAgentsMd, patchClaudeMd } = await import('./sync.mjs');
-  const original = `# Fluent Studio Website\n\nIntro line.\n\n## Development process (every AI: Claude, Codex, Gemini/Antigravity, Cursor)\n\nOld 5-step text.\n\n<!-- BEGIN:nextjs-agent-rules -->\n## Next.js rules\nKeep this block.\n<!-- END:nextjs-agent-rules -->\n`;
-  const updated = patchAgentsMd(original, 'Fluent-Studio-Website', {
+  const original = `# Example Web App\n\nIntro line.\n\n## Development process (every AI: Claude, Codex, Gemini/Antigravity, Cursor)\n\nOld 5-step text.\n\n<!-- BEGIN:nextjs-agent-rules -->\n## Next.js rules\nKeep this block.\n<!-- END:nextjs-agent-rules -->\n`;
+  const updated = patchAgentsMd(original, 'example-web-app', {
     prefix: 'FS',
     noNewFilesUnder: ['src'],
     maxChangedLines: 40,
   });
-  assert.match(updated, /# Fluent Studio Website/);
+  assert.match(updated, /# Example Web App/);
   assert.match(updated, /Non-trivial changes follow these six steps/);
   assert.match(updated, /FS-Plan-<Topic>-<YYYY-MM>\.plan\.md/);
   assert.match(updated, /node scripts\/ticket\.mjs pack/);
@@ -1193,7 +1194,7 @@ test('ci-check accepts the canonical Notion app page URL only on a trusted host'
   const base = f.git('rev-parse', 'HEAD');
   const plan = readFileSync(f.plan, 'utf8');
   const check = (host) => {
-    writeFileSync(f.plan, plan.replace('status: draft', `status: in-progress\nticket: https://${host}/p/Test-40a0b9c6786f817fab0ff2059ad410e3`));
+    writeFileSync(f.plan, plan.replace('status: draft', `status: in-progress\nticket: https://${host}/p/Test-00000000000000000000000000000001`));
     f.git('add', 'docs/plans');
     f.git('commit', '-m', 'set ticket URL');
     return f.run('ci-check', ['--base', base, '--head', 'HEAD'], [], { omitPlan: true });
@@ -1559,6 +1560,7 @@ test('the pinned workflow bundle installs and upgrades without replacing target 
   const installed = run(['--init-prefix', 'DEMO']);
   assert.equal(installed.status, 0, installed.stderr);
   assert.match(installed.stdout, new RegExp(release));
+  assert.ok(existsSync(join(target, 'scripts/adw.mjs')));
   assert.match(readFileSync(join(target, '.agents/skills/dev-workflow/SKILL.md'), 'utf8'), /DEMO-Plan-/);
   assert.equal(run(['--check']).status, 0);
 
@@ -1632,7 +1634,7 @@ test('verify command executes tiered commands and falls back to legacy verifyCom
 test('hygiene command detects unmerged conflicts, disallowed files, oversized files and integrates with check and pack', (t) => {
   const f = fixture(
     t,
-    'ticket: https://www.notion.so/40a0b9c6786f817fab0ff2059ad410e3\n',
+    'ticket: https://www.notion.so/00000000000000000000000000000001\n',
     [],
     {
       hygiene: {
@@ -1847,7 +1849,7 @@ Initial scope.
 test('review enhancements: --prompt, dual-pass metadata, and verdict guardrails', (t) => {
   const f = fixture(
     t,
-    'ticket: https://www.notion.so/40a0b9c6786f817fab0ff2059ad410e3\n',
+    'ticket: https://www.notion.so/00000000000000000000000000000001\n',
     [],
     { verifyCommand: 'npm test' },
   );
@@ -2056,7 +2058,7 @@ test('step command supports text output, --json, and role briefs', (t) => {
   );
   assert.equal(rReviewer.status, 0, rReviewer.stderr);
   assert.match(rReviewer.stdout, /# Adversarial Review Brief:/);
-  assert.match(rReviewer.stdout, /ticket\.mjs pack --test/);
+  assert.match(rReviewer.stdout, /ticket\.mjs pack "docs\/plans\/FO-Plan-Test\.plan\.md" --test/);
 
   // 5. Fixer brief
   const rFixer = f.run(
@@ -3221,7 +3223,7 @@ test('T1.5: runInvariants enforces mirrorDirs, readmeCliSync, zeroDependencies, 
       'log', 'handoff', 'resume', 'pack', 'review', 'check', 'lint', 'ship', 'pr', 'merge', 'done',
       'overview', 'hook', 'adr', 'exec', 'wt', 'recall', 'archive', 'doctor', 'verify',
       'hygiene', 'switch', 'split', 'fleet', 'wave', 'lesson', 'stats', 'release', 'blueprint',
-      'ready', 'map',
+      'ready', 'map', 'route', 'model-check',
     ].join(' '),
   );
   writeFileSync(join(f.root, 'package.json'), JSON.stringify({ name: 'test', dependencies: {} }));
@@ -3546,11 +3548,77 @@ test('T2.7: lesson capture, ship --retro, recall --lessons, review --prompt, and
   assert.equal(promptRes.status, 0, promptRes.stderr);
   assert.match(promptRes.stdout, /## Recent & Relevant Lessons/);
   assert.match(promptRes.stdout, /Cache timeout tests need fake timers/);
+  assert.match(promptRes.stdout, /Start with the review packet/);
+  assert.match(promptRes.stdout, /specific correctness concern unresolved.*relevant caller, test, symbol, or diff hunk read-only/i);
+  assert.match(promptRes.stdout, /## Verdict Stamp Instructions\nFor pass or warn, a reviewer using the same client identity.*--reviewer-id/);
+  assert.match(promptRes.stdout, /review "docs\/plans\/FO-Plan-Test\.plan\.md".*--reviewer-id <independent-session-id>.*--verdict <pass\|warn\|block>/);
+  assert.match(promptRes.stdout, /pack "docs\/plans\/FO-Plan-Test\.plan\.md" --test/);
 
   const stepReviewer = f.run('step', ['--role', 'reviewer']);
   assert.equal(stepReviewer.status, 0, stepReviewer.stderr);
   assert.match(stepReviewer.stdout, /## Recent & Relevant Lessons/);
   assert.match(stepReviewer.stdout, /Cache timeout tests need fake timers/);
+  assert.match(stepReviewer.stdout, /Start with the review packet/);
+  assert.match(stepReviewer.stdout, /specific correctness concern unresolved.*relevant caller, test, symbol, or diff hunk read-only/i);
+  assert.match(stepReviewer.stdout, /## Verdict Command\nFor pass or warn, a reviewer using the same client identity.*--reviewer-id/);
+  assert.match(stepReviewer.stdout, /review "docs\/plans\/FO-Plan-Test\.plan\.md".*--reviewer-id <independent-session-id>.*--verdict <pass\|warn\|block>/);
+  assert.match(stepReviewer.stdout, /pack "docs\/plans\/FO-Plan-Test\.plan\.md" --test/);
+
+  const stepFixer = f.run('step', ['--role', 'fixer']);
+  assert.equal(stepFixer.status, 0, stepFixer.stderr);
+  assert.match(stepFixer.stdout, /finding addressed, the change made, and verification result and evidence.*independent reviewer for a fresh verdict/i);
+  assert.match(stepFixer.stdout, /Do not stamp the review verdict yourself/);
+  assert.doesNotMatch(stepFixer.stdout, /review .*--verdict pass/);
+});
+
+test('Codex model check is due at startup and shares the completion date across worktrees', (t) => {
+  const f = fixture(t, '', [], {
+    tracker: 'local',
+    agentic: { modelProfiles: { codex: { models: { planner: 'test-model' } } } },
+  });
+  f.git('init', '-b', 'main');
+  f.git('add', '.');
+  f.git('commit', '-m', 'init');
+
+  const commonDir = f.git('rev-parse', '--path-format=absolute', '--git-common-dir').trim();
+  const identity = createHash('sha256').update(commonDir).digest('hex');
+  const cachePath = join(tmpdir(), `adw-model-check-${identity}`);
+  const worktree = mkdtempSync(join(tmpdir(), 'ticket-model-check-wt-'));
+  t.after(() => rmSync(cachePath, { force: true }));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+
+  const codex = ['--client', 'codex'];
+  for (const command of ['prime', 'resume']) {
+    const due = f.run(command, codex);
+    assert.equal(due.status, 0, due.stderr);
+    assert.match(due.stdout, /Model check due \(last completed: never\)/);
+    assert.deepEqual(due.calls, []);
+    assert.doesNotMatch(f.run(command).stdout, /Model check due/);
+    assert.doesNotMatch(f.run(command, ['--client', 'antigravity']).stdout, /Model check due/);
+  }
+  assert.equal(existsSync(cachePath), false);
+
+  f.git('worktree', 'add', '--detach', worktree);
+  const completed = f.run('model-check', ['--complete'], [], { cwd: worktree, omitPlan: true });
+  assert.equal(completed.status, 0, completed.stderr);
+  assert.match(completed.stdout, /Recorded completed model check/);
+  assert.deepEqual(completed.calls, []);
+  assert.doesNotMatch(f.run('prime', codex).stdout, /Model check due/);
+  assert.doesNotMatch(f.run('resume', codex, [], { cwd: worktree }).stdout, /Model check due/);
+  assert.equal(f.git('status', '--porcelain').trim(), '');
+
+  for (const invalid of ['bad-date', new Date(Date.now() + 60_000).toISOString()]) {
+    writeFileSync(cachePath, invalid);
+    assert.match(f.run('prime', codex).stdout, /Model check due \(last completed: never\)/);
+  }
+  const stale = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  writeFileSync(cachePath, stale);
+  assert.ok(f.run('resume', codex).stdout.includes(`Model check due (last completed: ${stale})`));
+
+  const repeated = f.run('model-check', ['--complete'], [], { omitPlan: true });
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.match(repeated.stdout, /Recorded completed model check/);
+  assert.doesNotMatch(f.run('resume', codex).stdout, /Model check due/);
 });
 
 test('T2.4: prime --verify and resume --verify report baseline PASS/FAIL without aborting', (t) => {
@@ -4317,14 +4385,31 @@ test('role-to-model routing: config defaults, step/prime/review --prompt/run --d
     fixer: 'gemini-4-hydrogen-medium',
     reviewer: 'gemini-4-neon-low',
   };
+  const codex = {
+    models: {
+      planner: 'gpt-6.2-sol',
+      builder: 'gpt-6-luna',
+      fixer: 'gpt-6-luna',
+      reviewer: 'gpt-6.2-sol',
+    },
+    reasoning: { planner: 'medium', builder: 'high', fixer: 'high', reviewer: 'medium' },
+    complexExecution: { model: 'gpt-6.2-sol', reasoning: 'medium' },
+    escalation: { model: 'gpt-6.2-sol', reasoning: 'xhigh' },
+    optIn: { model: 'gpt-6.2-astra', reasoning: 'low' },
+    offload: { privacy: 'local', tasks: ['commit_msg', 'log_trim', 'classify'] },
+  };
   for (const relCfg of ['scripts/ticket.config.json', 'ticket.config.example.json']) {
     const fullCfg = join(repoRoot, relCfg);
     if (!existsSync(fullCfg)) continue;
     const cfg = JSON.parse(readFileSync(fullCfg, 'utf8'));
     assert.deepEqual(cfg.agentic?.models, expectedModels, `${relCfg} agentic.models`);
+    if (relCfg === 'ticket.config.example.json' || cfg.prefix === 'ADW') {
+      assert.deepEqual(cfg.agentic?.modelProfiles?.codex, codex, `${relCfg} Codex profile`);
+    }
   }
   const manifest = JSON.parse(readFileSync(join(scripts, 'workflow-manifest.json'), 'utf8'));
   assert.deepEqual(manifest.starterConfig?.agentic?.models, expectedModels, 'starterConfig agentic.models');
+  assert.deepEqual(manifest.starterConfig?.agentic?.modelProfiles?.codex, codex);
 
   // 1. Configured agentic.models surfaces across step, step --json, prime, review --prompt, run --dry-run
   const f = fixture(
@@ -4334,7 +4419,7 @@ test('role-to-model routing: config defaults, step/prime/review --prompt/run --d
     {
       tracker: 'local',
       verify: { test: 'node -e "process.exit(0)"' },
-      agentic: { maxRetries: 2, verifyTier: 'test', models: expectedModels },
+      agentic: { maxRetries: 2, verifyTier: 'test', models: expectedModels, modelProfiles: { codex } },
     },
   );
   writeFileSync(
@@ -4372,6 +4457,31 @@ test('role-to-model routing: config defaults, step/prime/review --prompt/run --d
   f.git('add', '.');
   f.git('commit', '-m', 'init');
 
+  for (const [role, model] of Object.entries(codex.models)) {
+    const res = f.run('route', ['--client', 'Codex', '--role', role]);
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout), {
+      client: 'codex',
+      role,
+      model,
+      reasoning: codex.reasoning[role],
+      ...(['builder', 'fixer'].includes(role) ? { complexExecution: codex.complexExecution } : {}),
+      escalation: codex.escalation,
+      optIn: codex.optIn,
+      offload: codex.offload,
+    });
+  }
+  const antigravity = f.run('route', ['--client', 'antigravity', '--role', 'planner']);
+  assert.equal(antigravity.status, 0, antigravity.stderr);
+  assert.deepEqual(JSON.parse(antigravity.stdout), {
+    client: 'antigravity',
+    role: 'planner',
+    model: expectedModels.planner,
+  });
+  const unknown = f.run('route', ['--client', 'unknown', '--role', 'planner']);
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /no usable agentic\.modelProfiles entry/);
+
   for (const [role, model] of Object.entries(expectedModels)) {
     const res = f.run('step', ['--role', role]);
     assert.equal(res.status, 0, res.stderr);
@@ -4401,6 +4511,12 @@ test('role-to-model routing: config defaults, step/prime/review --prompt/run --d
   assert.equal(dryRunRes.status, 0, dryRunRes.stderr);
   assert.match(dryRunRes.stdout, /Models:\s+planner=gemini-4-neon-medium/);
   assert.match(dryRunRes.stdout, /Model:\s+gemini-4-hydrogen-medium/);
+  const codexStep = f.run('step', ['--client', 'codex', '--role', 'builder', '--json']);
+  assert.equal(codexStep.status, 0, codexStep.stderr);
+  assert.equal(JSON.parse(codexStep.stdout).model, codex.models.builder);
+  const codexReview = f.run('review', ['--client', 'codex', '--prompt']);
+  assert.equal(codexReview.status, 0, codexReview.stderr);
+  assert.ok(codexReview.stdout.includes(`Model: ${codex.models.reviewer}`));
 
   // 2. ADW_MODEL propagation in run for builder and reviewer
   const envLogDir = mkdtempSync(join(tmpdir(), 'adw-env-'));
@@ -4663,7 +4779,7 @@ test('F1: cached git fixture, verify.fast, archive --merged [--fleet] [--dry-run
     [
       '---',
       'title: Plan - Feature: Shipped Closed',
-      'ticket: https://www.notion.so/40a0b9c6786f817fab0ff2059ad410e3',
+      'ticket: https://www.notion.so/00000000000000000000000000000001',
       'status: shipped',
       'completedAt: 2026-11-15',
       '---',
@@ -5318,4 +5434,253 @@ test('listFilesRel traverses directory junctions/symlinks without EISDIR', async
 
   const checkRes = f.run('check');
   assert.equal(checkRes.status, 0, checkRes.stderr);
+});
+
+test('K1: lean AGENTS.md budget, progressive agentic-workflow refs, batch tick, verify --quiet, pack --compact, and doctor/stats --compact', async (t) => {
+  // 1. renderDevProcessSection stays under 2000 chars and agentic-workflow SKILL.md < 2500 chars
+  const { renderDevProcessSection } = await import('./sync.mjs');
+  const renderedModes = [
+    renderDevProcessSection({ prefix: 'FO' }),
+    renderDevProcessSection({ prefix: 'FO', universal: true }),
+  ];
+  for (const rendered of renderedModes) {
+    assert.ok(rendered.length < 2000, `Expected <2000 chars, got ${rendered.length}`);
+    assert.match(rendered, /grill-me.*grill-me-list.*continue/);
+    assert.match(rendered, /Before requesting plan approval on every new project/);
+    assert.match(rendered, /Offer again at consequential decisions and name the decision/);
+  }
+  const rootDir = dirname(scripts);
+  const agenticSkill = readFileSync(join(rootDir, '.agents/skills/agentic-workflow/SKILL.md'), 'utf8');
+  assert.ok(agenticSkill.length < 2500, `Expected router <2500 chars, got ${agenticSkill.length}`);
+  for (const ref of ['level-a.md', 'level-b.md', 'level-c.md']) {
+    assert.ok(existsSync(join(rootDir, '.agents/skills/agentic-workflow/references', ref)));
+    assert.ok(existsSync(join(rootDir, '.claude/skills/agentic-workflow/references', ref)));
+  }
+
+  // 2. Batch tick (1,2 and --all-steps)
+  const f = fixture(t, 'ticket: local://FO:FO-Plan-Test\n', [], {
+    tracker: 'local',
+    requireReview: false,
+    verify: {
+      fast: 'node -e "console.log(\'noisy-pass-output\')"',
+      fail: 'node -e "console.error(\'boom-tail\'); process.exit(1)"',
+    },
+  });
+  writeFileSync(
+    f.plan,
+    [
+      '---',
+      'title: Plan - Feature: Batch Tick',
+      'ticket: local://FO:FO-Plan-Test',
+      'status: in-progress',
+      '---',
+      '# Batch Tick',
+      '',
+      '## Summary',
+      'Test batch tick.',
+      '',
+      '## Acceptance criteria',
+      '- [ ] AC1: First',
+      '- [ ] AC2: Second',
+      '',
+      '## Steps',
+      '- [ ] Step A',
+      '- [ ] Step B',
+      '',
+    ].join('\n'),
+  );
+  const batchCriteria = f.run('tick', ['1,2', '--verified', 'batch test ok']);
+  assert.equal(batchCriteria.status, 0, batchCriteria.stderr);
+  assert.match(batchCriteria.stdout, /Ticked 2 item\(s\).*\[1, 2\]/);
+
+  const batchSteps = f.run('tick', ['--all-steps']);
+  assert.equal(batchSteps.status, 0, batchSteps.stderr);
+  assert.match(batchSteps.stdout, /Ticked 2 item\(s\)/);
+  assert.match(batchSteps.stdout, /All criteria and steps in the plan are now completed!/);
+
+  // 3. verify --quiet suppresses noisy stdout on pass and prints tail on fail
+  const vQuietPass = f.run('verify', ['--tier', 'fast', '--quiet'], [], { omitPlan: true });
+  assert.equal(vQuietPass.status, 0, vQuietPass.stderr);
+  assert.match(vQuietPass.stdout, /✓ Verification \(fast\) passed/);
+  assert.doesNotMatch(vQuietPass.stdout, /noisy-pass-output/);
+
+  const vQuietFail = f.run('verify', ['--tier', 'fail', '--quiet'], [], { omitPlan: true });
+  assert.notEqual(vQuietFail.status, 0);
+  assert.match(vQuietFail.stderr, /boom-tail/);
+
+  // 4. pack --compact truncates large files tightly (40/150)
+  f.git('init', '-b', 'main');
+  f.git('config', 'user.name', 'Test');
+  f.git('config', 'user.email', 'test@example.invalid');
+  f.git('add', '.');
+  f.git('commit', '-m', 'init');
+  const bigLines = Array.from({ length: 80 }, (_, i) => `export const v${i} = ${i};`).join('\n');
+  writeFileSync(join(f.root, 'big.js'), `${bigLines}\n`);
+  f.git('add', 'big.js');
+  const packCompact = f.run('pack', ['--compact']);
+  assert.equal(packCompact.status, 0, packCompact.stderr);
+  assert.match(packCompact.stdout, /truncated/);
+
+  // 5. doctor --compact & stats --compact
+  const docCompact = f.run('doctor', ['--compact'], [], { omitPlan: true });
+  assert.equal(docCompact.status, 0, docCompact.stderr);
+  assert.match(docCompact.stdout, /Repo\s+Branch\s+Sync\s+Inv\s+Status/);
+
+  const statsCompact = f.run('stats', ['--compact'], [], { omitPlan: true });
+  assert.equal(statsCompact.status, 0, statsCompact.stderr);
+  assert.match(statsCompact.stdout, /Repo\s+Plans\s+Cycle\(med\)\s+Pass%\s+Escaped/);
+});
+
+test('L1: quick-review --compact, sync --ensure-ignore, and merge --archive', async (t) => {
+  // 1. patchIgnoreFile idempotency and preservation of existing entries
+  const { patchIgnoreFile } = await import('./sync.mjs');
+  const first = patchIgnoreFile('custom.log\n');
+  assert.match(first, /custom\.log/);
+  assert.match(first, /# managed by AI-Dev-Workflow/);
+  assert.match(first, /\.agents\/skills\//);
+  assert.match(first, /scripts\/ticket\.mjs/);
+  assert.equal(patchIgnoreFile(first), first);
+
+  // 2. sync.mjs --check --bundle-only --ensure-ignore skips workflowRoot (exits 0 without flagging .ignore)
+  const rootDir = dirname(scripts);
+  const selfCheck = spawnSync(
+    process.execPath,
+    [join(rootDir, 'scripts/sync.mjs'), rootDir, '--check', '--bundle-only', '--ensure-ignore'],
+    { cwd: rootDir, encoding: 'utf8' },
+  );
+  assert.equal(selfCheck.status, 0, selfCheck.stderr || selfCheck.stdout);
+  assert.doesNotMatch(selfCheck.stdout, /\.ignore/);
+
+  // 3. sync.mjs <tempRepo> --ensure-ignore writes .ignore and leaves .gitignore untouched
+  const targetDir = mkdtempSync(join(tmpdir(), 'adw-sync-ignore-'));
+  t.after(() => rmSync(targetDir, { recursive: true, force: true }));
+  mkdirSync(join(targetDir, 'scripts'), { recursive: true });
+  writeFileSync(
+    join(targetDir, 'scripts/ticket.config.json'),
+    JSON.stringify({ tracker: 'local', projectPrefix: 'IG', defaultBranch: 'main' }, null, 2),
+  );
+  writeFileSync(join(targetDir, '.gitignore'), 'node_modules/\n');
+  const syncRes = spawnSync(
+    process.execPath,
+    [join(rootDir, 'scripts/sync.mjs'), targetDir, '--ensure-ignore'],
+    { cwd: rootDir, encoding: 'utf8' },
+  );
+  assert.equal(syncRes.status, 0, syncRes.stderr || syncRes.stdout);
+  const targetIgnore = readFileSync(join(targetDir, '.ignore'), 'utf8');
+  assert.match(targetIgnore, /# managed by AI-Dev-Workflow/);
+  assert.match(targetIgnore, /\.agents\/skills\//);
+  assert.equal(readFileSync(join(targetDir, '.gitignore'), 'utf8'), 'node_modules/\n');
+
+  // 4. merge --archive (--dry-run and actual move)
+  const f = fixture(t, `ticket: local://FO:FO-Plan-Test\npr: ${repository.url}/pull/1\n`, [], {
+    tracker: 'local',
+    requireReview: false,
+  });
+  const mergeDry = f.run('merge', ['--archive', '--dry-run'], undefined, {
+    github: doneGitHubFixture(readFileSync(f.plan, 'utf8'), { merged: true, state: 'closed' }),
+  });
+  assert.equal(mergeDry.status, 0, mergeDry.stderr);
+  assert.match(mergeDry.stdout, /Dry run: archive .*docs\/plans\/archive\/\d{4}-\d{2}\//);
+  assert.ok(existsSync(f.plan));
+
+  const mergeReal = f.run('merge', ['--archive'], undefined, {
+    github: doneGitHubFixture(readFileSync(f.plan, 'utf8'), { merged: true, state: 'closed' }),
+  });
+  assert.equal(mergeReal.status, 0, mergeReal.stderr);
+  assert.match(mergeReal.stdout, /Archived: .* -> docs\/plans\/archive\/\d{4}-\d{2}\//);
+  assert.ok(!existsSync(f.plan));
+});
+
+test('M1: universal adw CLI (ADW_REPO_ROOT/ADW_GLOBAL), doctor universal mode, and sync --universal migration', async (t) => {
+  const rootDir = dirname(scripts);
+  const targetDir = mkdtempSync(join(tmpdir(), 'adw-universal-'));
+  t.after(() => rmSync(targetDir, { recursive: true, force: true }));
+
+  mkdirSync(join(targetDir, 'scripts', 'lib'), { recursive: true });
+  mkdirSync(join(targetDir, '.agents', 'skills', 'dev-workflow'), { recursive: true });
+  mkdirSync(join(targetDir, '.agents', 'skills', 'custom-skill'), { recursive: true });
+  mkdirSync(join(targetDir, '.claude', 'skills', 'quick-review'), { recursive: true });
+  writeFileSync(
+    join(targetDir, 'scripts', 'ticket.config.json'),
+    JSON.stringify(
+      {
+        prefix: 'UNI',
+        tracker: 'local',
+        protectedBranches: ['main'],
+        invariants: { mirrorDirs: [['.agents/skills', '.claude/skills']] },
+      },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(join(targetDir, 'scripts', 'ticket.mjs'), '// vendored\n');
+  writeFileSync(
+    join(targetDir, 'scripts', 'adw.mjs'),
+    readFileSync(join(rootDir, 'scripts', 'adw.mjs'), 'utf8'),
+  );
+  writeFileSync(join(targetDir, 'scripts', 'lib', 'dummy.mjs'), '// vendored lib\n');
+  writeFileSync(join(targetDir, '.agents', 'skills', 'dev-workflow', 'SKILL.md'), '# vendored\n');
+  writeFileSync(join(targetDir, '.agents', 'skills', 'custom-skill', 'SKILL.md'), '# custom\n');
+  writeFileSync(join(targetDir, '.claude', 'skills', 'quick-review', 'SKILL.md'), '# vendored\n');
+
+  const syncRes = spawnSync(
+    process.execPath,
+    [join(rootDir, 'scripts', 'sync.mjs'), targetDir, '--universal'],
+    { cwd: rootDir, encoding: 'utf8' },
+  );
+  assert.equal(syncRes.status, 0, syncRes.stderr || syncRes.stdout);
+
+  const cfgAfter = JSON.parse(readFileSync(join(targetDir, 'scripts', 'ticket.config.json'), 'utf8'));
+  assert.equal(cfgAfter.mode, 'universal');
+  assert.deepEqual(cfgAfter.invariants.mirrorDirs, []);
+  assert.ok(!existsSync(join(targetDir, 'scripts', 'ticket.mjs')));
+  assert.ok(!existsSync(join(targetDir, 'scripts', 'adw.mjs')));
+  assert.ok(!existsSync(join(targetDir, 'scripts', 'lib')));
+  assert.ok(!existsSync(join(targetDir, '.agents', 'skills', 'dev-workflow')));
+  assert.ok(!existsSync(join(targetDir, '.claude', 'skills', 'quick-review')));
+  assert.ok(existsSync(join(targetDir, '.agents', 'skills', 'custom-skill', 'SKILL.md')));
+
+  const customLauncher = '// repository-owned launcher\n';
+  writeFileSync(join(targetDir, 'scripts', 'adw.mjs'), customLauncher);
+  const customMigration = spawnSync(
+    process.execPath,
+    [join(rootDir, 'scripts', 'sync.mjs'), targetDir, '--universal'],
+    { cwd: rootDir, encoding: 'utf8' },
+  );
+  assert.equal(customMigration.status, 0, customMigration.stderr || customMigration.stdout);
+  assert.equal(readFileSync(join(targetDir, 'scripts', 'adw.mjs'), 'utf8'), customLauncher);
+  assert.ok(existsSync(join(targetDir, '.agents', 'skills', 'custom-skill', 'SKILL.md')));
+
+  const wfText = readFileSync(join(targetDir, '.github', 'workflows', 'plan-check.yml'), 'utf8');
+  assert.match(wfText, /reusable-plan-check\.yml@main/);
+  const agentsText = readFileSync(join(targetDir, 'AGENTS.md'), 'utf8');
+  assert.match(agentsText, /adw create <plan>/);
+
+  const adwDoc = spawnSync(
+    process.execPath,
+    [join(rootDir, 'scripts', 'adw.mjs'), 'doctor', '--compact'],
+    {
+      cwd: targetDir,
+      env: { ...process.env, ADW_REPO_ROOT: targetDir },
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(adwDoc.status, 0, adwDoc.stderr || adwDoc.stdout);
+  assert.match(adwDoc.stdout, /universal/);
+});
+
+
+
+
+test('getKnownRepoDirs / doctor reads knownRepos from gitignored ticket.config.local.json', (t) => {
+  const f = fixture(t);
+  const siblingDir = join(dirname(f.root), 'local-sibling-repo');
+  mkdirSync(siblingDir, { recursive: true });
+  writeFileSync(
+    join(f.root, 'scripts', 'ticket.config.local.json'),
+    JSON.stringify({ knownRepos: ['local-sibling-repo'] }, null, 2),
+  );
+  const r = f.run('doctor', ['--fleet'], undefined, { omitPlan: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /local-sibling-repo/);
 });

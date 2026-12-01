@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "copy": [
     "scripts/workflow-manifest.json",
+    "scripts/adw.mjs",
     "scripts/ticket.mjs",
     "scripts/lib/markdown-plan.mjs",
     "scripts/lib/invariants-lint.mjs",
@@ -18,6 +19,12 @@
     ".claude/skills/quick-review/SKILL.md",
     ".agents/skills/agentic-workflow/SKILL.md",
     ".claude/skills/agentic-workflow/SKILL.md",
+    ".agents/skills/agentic-workflow/references/level-a.md",
+    ".agents/skills/agentic-workflow/references/level-b.md",
+    ".agents/skills/agentic-workflow/references/level-c.md",
+    ".claude/skills/agentic-workflow/references/level-a.md",
+    ".claude/skills/agentic-workflow/references/level-b.md",
+    ".claude/skills/agentic-workflow/references/level-c.md",
     ".github/pull_request_template.md"
   ],
   "prefix": [
@@ -51,6 +58,38 @@
         "builder": "gemini-4-hydrogen-medium",
         "fixer": "gemini-4-hydrogen-medium",
         "reviewer": "gemini-4-neon-low"
+      },
+      "modelProfiles": {
+        "codex": {
+          "models": {
+            "planner": "gpt-6.2-sol",
+            "builder": "gpt-6-luna",
+            "fixer": "gpt-6-luna",
+            "reviewer": "gpt-6.2-sol"
+          },
+          "reasoning": {
+            "planner": "medium",
+            "builder": "high",
+            "fixer": "high",
+            "reviewer": "medium"
+          },
+          "complexExecution": {
+            "model": "gpt-6.2-sol",
+            "reasoning": "medium"
+          },
+          "escalation": {
+            "model": "gpt-6.2-sol",
+            "reasoning": "xhigh"
+          },
+          "optIn": {
+            "model": "gpt-6.2-astra",
+            "reasoning": "low"
+          },
+          "offload": {
+            "privacy": "local",
+            "tasks": ["commit_msg", "log_trim", "classify"]
+          }
+        }
       }
     },
     "requireReview": true,
