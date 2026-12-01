@@ -1,7 +1,7 @@
 ---
 title: Plan - Feature: Roll Out Proactive Planning Offer
 ticket: local://DWE:DWE-Plan-Roll-Out-Proactive-Planning-Offer-2026-12
-status: in-progress
+status: shipped
 priority: 
 state: 
 due: 
@@ -19,6 +19,7 @@ reviewVerdict: warn
 reviewSession: 01a2329e-a789-79d0-852c-2a08bd212fd9
 baseBranch: main
 reviewFingerprint: b55e3c39b6f6a2a2fe837670981887958cfb998a846931b918a36da5910c8861
+pr: https://github.com/AaronPG095/Durable-Workflow-Engine/pull/4
 ---
 
 # Roll Out Proactive Planning Offer
