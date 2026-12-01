@@ -39,7 +39,7 @@ import {
 import { dirname, join, resolve, relative, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import {
   section,
@@ -71,10 +71,35 @@ import {
 } from './lib/symbols-map.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, '..');
-const config = JSON.parse(
-  readFileSync(join(here, 'ticket.config.json'), 'utf8'),
-);
+const workflowRoot = resolve(here, '..');
+function resolveRepoRoot() {
+  if (process.env.ADW_REPO_ROOT) return resolve(process.env.ADW_REPO_ROOT);
+  if (process.env.ADW_GLOBAL === '1') {
+    let candidate = process.cwd();
+    try {
+      const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+        cwd: candidate,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (top) candidate = resolve(top);
+    } catch {}
+    if (!existsSync(join(candidate, 'scripts', 'ticket.config.json'))) {
+      console.error(
+        `ticket: missing scripts/ticket.config.json in ${candidate}. Run inside a configured repo or set ADW_REPO_ROOT.`,
+      );
+      process.exit(1);
+    }
+    return candidate;
+  }
+  return workflowRoot;
+}
+const repoRoot = resolveRepoRoot();
+const configPath =
+  process.env.ADW_REPO_ROOT || process.env.ADW_GLOBAL === '1'
+    ? join(repoRoot, 'scripts', 'ticket.config.json')
+    : join(here, 'ticket.config.json');
+const config = JSON.parse(readFileSync(configPath, 'utf8'));
 const NOTION_VERSION = '2025-09-03';
 const NOTION_TEXT_LIMIT = 1990;
 if (config.tracker !== undefined && !['local', 'notion'].includes(config.tracker))
@@ -148,6 +173,12 @@ const WORKFLOW_FILES = new Set([
   '.claude/skills/dev-workflow/SKILL.md',
   '.agents/skills/agentic-workflow/SKILL.md',
   '.claude/skills/agentic-workflow/SKILL.md',
+  '.agents/skills/agentic-workflow/references/level-a.md',
+  '.agents/skills/agentic-workflow/references/level-b.md',
+  '.agents/skills/agentic-workflow/references/level-c.md',
+  '.claude/skills/agentic-workflow/references/level-a.md',
+  '.claude/skills/agentic-workflow/references/level-b.md',
+  '.claude/skills/agentic-workflow/references/level-c.md',
   '.github/pull_request_template.md',
   '.github/workflows/plan-check.yml',
   '.github/workflows/ticket-done.yml',
@@ -198,6 +229,11 @@ const BOOLEAN_FLAGS = new Set([
   '--keep-branch',
   '--claim',
   '--release',
+  '--all-steps',
+  '--quiet',
+  '--compact',
+  '--complete',
+  '--archive',
 ]);
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
@@ -958,7 +994,7 @@ async function startTicket(plan) {
   });
 }
 
-// Development tickets explicitly start To Do, independently of the general Life OS default.
+// Development tickets explicitly start To Do, independently of the general personal tracker default.
 function ticketKey(plan) {
   if (plan.meta.devTicketKey) return plan.meta.devTicketKey;
   if (!plan.rel.startsWith(`${config.plansDir}/`))
@@ -1602,17 +1638,25 @@ function formatFilteredDiff(
 }
 
 function getKnownRepoDirs() {
-  const parentDir = dirname(repoRoot);
+  let knownNames = null;
+  let parentDir = dirname(repoRoot);
+  for (const [dirBase, cfgName] of [
+    [join(repoRoot, 'scripts'), 'ticket.config.local.json'],
+    [join(repoRoot, 'scripts'), 'ticket.config.json'],
+    [here, 'ticket.config.local.json'],
+    [here, 'ticket.config.json'],
+  ]) {
+    try {
+      const cfg = JSON.parse(readFileSync(join(dirBase, cfgName), 'utf8'));
+      if (Array.isArray(cfg.knownRepos) && cfg.knownRepos.length > 0) {
+        knownNames = cfg.knownRepos;
+        if (dirBase === here) parentDir = dirname(workflowRoot);
+        break;
+      }
+    } catch {}
+  }
+  knownNames = knownNames || [];
   const candidateDirs = [];
-  const knownNames = config.knownRepos || [
-    'FluentOverlay',
-    'Fluent-Studio-Website',
-    'FluentTimer',
-    'TokenHUD',
-    'Fluent-Studio-Atlas',
-    'AI-Cortex',
-    'AI-Dev-Workflow',
-  ];
   for (const name of knownNames) {
     const p = join(parentDir, name);
     if (existsSync(p) && !candidateDirs.includes(p)) candidateDirs.push(p);
@@ -1941,11 +1985,50 @@ function resolveStepContext(plan, { tier, maxRetries: maxRetriesOpt } = {}) {
 }
 
 const AGENTIC_ROLES = ['planner', 'builder', 'reviewer', 'fixer'];
+const MODEL_CHECK_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function modelCheckStatePath() {
+  const commonDir = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { allowFail: true });
+  const identity = createHash('sha256').update(commonDir || repoRoot).digest('hex');
+  return join(tmpdir(), `adw-model-check-${identity}`);
+}
+
+function codexModelCheckDueHint() {
+  if (opts.client?.trim().toLowerCase() !== 'codex' || !config.agentic?.modelProfiles?.codex) {
+    return '';
+  }
+
+  let lastCompleted = 'never';
+  try {
+    const saved = readFileSync(modelCheckStatePath(), 'utf8').trim();
+    const completed = new Date(saved);
+    const age = Date.now() - completed.getTime();
+    if (saved === completed.toISOString() && age >= 0) {
+      if (age < MODEL_CHECK_INTERVAL_MS) return '';
+      lastCompleted = saved;
+    }
+  } catch {
+    // An unavailable cache leaves the check due.
+  }
+  return `Model check due (last completed: ${lastCompleted}).`;
+}
+
+function resolveModelProfile(cfg = config) {
+  const client = (opts.client || '').trim().toLowerCase();
+  if (!client) return null;
+  const profiles = cfg?.agentic?.modelProfiles;
+  if (profiles && Object.hasOwn(profiles, client) && profiles[client]?.models) {
+    return profiles[client];
+  }
+  if (client === 'antigravity') return null;
+  fail(`no usable agentic.modelProfiles entry for "${client}"`);
+}
 
 function resolveRoleModel(role, cfg = config) {
   const normalized = String(role || '').trim().toLowerCase();
   if (!normalized) return '';
-  const models = cfg?.agentic?.models;
+  const profile = resolveModelProfile(cfg);
+  const models = profile ? profile.models : cfg?.agentic?.models;
   if (!models || typeof models !== 'object' || Array.isArray(models)) return '';
   if (typeof models[normalized] === 'string') return models[normalized].trim();
   for (const [k, v] of Object.entries(models)) {
@@ -1957,7 +2040,8 @@ function resolveRoleModel(role, cfg = config) {
 }
 
 function formatAgenticModelsSummary(cfg = config) {
-  const models = cfg?.agentic?.models;
+  const profile = resolveModelProfile(cfg);
+  const models = profile ? profile.models : cfg?.agentic?.models;
   if (!models || typeof models !== 'object' || Array.isArray(models)) return '';
   const ordered = [];
   const seen = new Set();
@@ -2603,8 +2687,9 @@ function buildStepBrief(
       ...(plan.meta.blueprint ? [`Blueprint: ${plan.meta.blueprint}`] : []),
       '',
       '## Review Protocol (Fresh Context Window)',
-      '1. Inspect review packet with embedded test verification:',
-      `   node scripts/ticket.mjs pack --test${verifyTier !== 'test' ? ` --tier ${verifyTier}` : ''}`,
+      '1. Start with the review packet and embedded test verification:',
+      `   node scripts/ticket.mjs pack "${plan.rel}" --test${verifyTier !== 'test' ? ` --tier ${verifyTier}` : ''}`,
+      '2. If the packet leaves a specific correctness concern unresolved, inspect only the relevant caller, test, symbol, or diff hunk read-only. Name the concern and cite the evidence.',
       '',
       '## Acceptance Criteria to Verify',
       criteriaList,
@@ -2628,7 +2713,8 @@ function buildStepBrief(
         : []),
       '',
       '## Verdict Command',
-      `node scripts/ticket.mjs review ${plan.rel} --agent <you> --verdict <pass|warn|block> --summary "<concise findings>"`,
+      'For pass or warn, a reviewer using the same client identity as the implementer must record an independent session or sub-agent with `--reviewer-id`. Reviewers using a different client identity omit it.',
+      `node scripts/ticket.mjs review "${plan.rel}" --agent <you> --reviewer-id <independent-session-id> --verdict <pass|warn|block> --summary "<concise findings>"`,
     );
     return lines.join('\n');
   }
@@ -2663,8 +2749,7 @@ function buildStepBrief(
       '## Fix & Re-Verify Protocol',
       '1. Fix the root cause identified in the blocker findings.',
       `2. Verify: \`${verifyCmd}\` (tier: ${verifyTier}).`,
-      '3. Run checkpoint or re-review:',
-      `   node scripts/ticket.mjs review ${plan.rel} --agent <you> --verdict pass --summary "Resolved review blocker findings"`,
+      '3. Hand the finding addressed, the change made, and verification result and evidence to an independent reviewer for a fresh verdict. Do not stamp the review verdict yourself.',
       ...(plan.meta.blueprint
         ? [`4. Preserve the contracts and invariants defined in \`${plan.meta.blueprint}\`.`]
         : []),
@@ -3033,7 +3118,60 @@ function pruneLinkedWorktrees({ dirs, dryRun = false, filter }) {
   return { totalPruned, candidates };
 }
 
+function printTable(columns, rows) {
+  const widths = Object.fromEntries(
+    columns.map((c) => [c.key, Math.max(c.label.length, ...rows.map((r) => String(r[c.key]).length))]),
+  );
+  const formatRow = (obj, isHeader = false) =>
+    columns
+      .map((c) => {
+        const val = String(isHeader ? c.label : obj[c.key]);
+        return c.align === 'right' ? val.padStart(widths[c.key]) : val.padEnd(widths[c.key]);
+      })
+      .join('  ');
+  const headerLine = formatRow(null, true);
+  console.log(headerLine);
+  console.log('-'.repeat(headerLine.length));
+  for (const r of rows) console.log(formatRow(r));
+}
+
 const commands = {
+  async 'model-check'() {
+    if (!opts.complete) fail('usage: node scripts/ticket.mjs model-check --complete');
+    const target = modelCheckStatePath();
+    const staged = `${target}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(staged, `${new Date().toISOString()}\n`, { flag: 'wx' });
+      renameSync(staged, target);
+      console.log('Recorded completed model check.');
+    } catch (error) {
+      console.warn(`Could not save the model check date (${error.code || 'unknown error'}).`);
+    } finally {
+      try { rmSync(staged, { force: true }); } catch {}
+    }
+  },
+
+  async route() {
+    const role = (opts.role || '').trim().toLowerCase();
+    if (!AGENTIC_ROLES.includes(role)) {
+      fail(`route requires --role [${AGENTIC_ROLES.join('|')}]`);
+    }
+    const profile = resolveModelProfile();
+    const model = resolveRoleModel(role);
+    if (!model) fail(`no model configured for role "${role}"`);
+    const executionRole = role === 'builder' || role === 'fixer';
+    console.log(JSON.stringify({
+      client: (opts.client || 'default').trim().toLowerCase(),
+      role,
+      model,
+      ...(profile?.reasoning?.[role] ? { reasoning: profile.reasoning[role] } : {}),
+      ...(executionRole && profile?.complexExecution ? { complexExecution: profile.complexExecution } : {}),
+      ...(profile?.escalation ? { escalation: profile.escalation } : {}),
+      ...(profile?.optIn ? { optIn: profile.optIn } : {}),
+      ...(profile?.offload ? { offload: profile.offload } : {}),
+    }, null, 2));
+  },
+
   async new() {
     const rawTopic = opts.files[0] || opts.topic || '';
     if (!rawTopic)
@@ -3372,6 +3510,7 @@ const commands = {
       : '';
 
     const baselineLine = runBootBaselineCheck();
+    const modelCheckLine = codexModelCheckDueHint();
     const lines = [
       `# Session Context: ${plan.meta.title || plan.rel}`,
       `Plan: ${plan.rel} | Status: ${localPlanStatus(plan) || 'unknown'} | Ticket: ${plan.meta.ticket || 'none'}${appetiteLabel}${versionLabel}`,
@@ -3395,6 +3534,7 @@ const commands = {
         const modelsLine = formatAgenticModelsSummary();
         return modelsLine ? [`Models: ${modelsLine}`] : [];
       })(),
+      ...(modelCheckLine ? [modelCheckLine] : []),
       '',
       `## Open Acceptance Criteria (${openCriteria.length} remaining)`,
       ...(openCriteria.length
@@ -3422,15 +3562,107 @@ const commands = {
 
   async tick() {
     const { plan, target } = resolvePlanAndTarget();
-    if (!target) {
+    if (!target && !opts.allSteps) {
       fail(
-        'usage: node scripts/ticket.mjs tick [<plan>] <index|substring> [--verified "<evidence>"]',
+        'usage: node scripts/ticket.mjs tick [<plan>] <index|i1,i2,...|substring|--all-steps> [--verified "<evidence>"]',
       );
     }
     const { lines, items } = findCheckboxes(plan.body);
     const openItems = items.filter((it) => it.openIndex !== null);
     if (!openItems.length) {
       fail(`all checkboxes in ${plan.rel} are already completed or deferred.`);
+    }
+
+    const isBatchList = !opts.allSteps && /^\d+(?:,\d+)+$/.test(target.trim());
+    if (opts.allSteps || isBatchList) {
+      if (opts.red) fail('cannot combine batch tick with --red');
+      let targets = [];
+      if (opts.allSteps) {
+        targets = openItems.filter((it) => it.section.toLowerCase() === 'steps');
+        if (!targets.length) {
+          fail(`no open items in "## Steps" in ${plan.rel}`);
+        }
+      } else {
+        const indices = [
+          ...new Set(
+            target
+              .trim()
+              .split(',')
+              .map((n) => parseInt(n, 10)),
+          ),
+        ];
+        for (const idx of indices) {
+          const found = openItems.find((it) => it.openIndex === idx);
+          if (!found) {
+            fail(
+              `open item [${idx}] not found in ${plan.rel} (available open items: 1..${openItems.length})`,
+            );
+          }
+          targets.push(found);
+        }
+      }
+
+      let verifiedText = (opts.verified || opts.v || '').trim();
+      const evidenceType = (opts.evidenceType || '').toLowerCase().trim();
+      if (evidenceType && !EVIDENCE_TYPES.has(evidenceType)) {
+        fail(
+          `--evidence-type must be one of: ${[...EVIDENCE_TYPES].join(', ')}`,
+        );
+      }
+      if (opts.verifyCmd) {
+        const cmdRes = runVerifyCmd(opts.verifyCmd, { captureOutput: true });
+        if (!cmdRes.ok) {
+          fail(`verify command failed (exit != 0); batch tick aborted: ${opts.verifyCmd}`);
+        }
+        const shortSha =
+          git(['rev-parse', '--short', 'HEAD'], { allowFail: true }) ||
+          'working-tree';
+        const note = verifiedText ? ` (${verifiedText})` : '';
+        verifiedText = `\`${opts.verifyCmd}\` exit 0 @${shortSha}${note}`;
+      }
+      const needsEvidence = targets.some(
+        (m) =>
+          m.section.toLowerCase() === 'acceptance criteria' &&
+          !verifiedText &&
+          !VERIFIED_RE.test(m.text),
+      );
+      if (needsEvidence) {
+        fail(
+          'ticking acceptance criteria requires verified evidence. Pass --verified "<how it was checked and result>" or --verify-cmd "<cmd>".',
+        );
+      }
+
+      const prefix = opts.verifyCmd
+        ? `verified(${evidenceType || 'cmd'})`
+        : evidenceType
+          ? `verified(${evidenceType})`
+          : 'verified';
+      for (const m of targets) {
+        let updatedText = m.text;
+        if (verifiedText) {
+          if (VERIFIED_RE.test(updatedText)) {
+            updatedText = updatedText.replace(
+              /verified(?:\((?:test|cmd|manual|inspect)\))?:.*$/i,
+              `${prefix}: ${verifiedText}`,
+            );
+          } else {
+            updatedText = `${updatedText} ${prefix}: ${verifiedText}`;
+          }
+        }
+        lines[m.lineIndex] = `${m.prefix}x${m.delim}${updatedText}`;
+      }
+      plan.body = lines.join('\n');
+      writePlan(plan);
+      console.log(
+        `Ticked ${targets.length} item(s) in ${plan.rel}: [${targets.map((m) => m.openIndex).join(', ')}]`,
+      );
+      const afterItems = findCheckboxes(plan.body).items.filter(
+        (it) => it.openIndex !== null,
+      );
+      if (!afterItems.length) {
+        console.log('All criteria and steps in the plan are now completed!');
+      }
+      return;
     }
 
     let match = null;
@@ -4193,6 +4425,8 @@ const commands = {
           .join('\n')}`,
       );
     }
+    const modelCheckLine = codexModelCheckDueHint();
+    if (modelCheckLine) console.log(modelCheckLine);
     console.log(`Last Handoff: ${lastHandoff}`);
     console.log(`Next Action:  ${nextStep}`);
     console.log(`Criteria:     ${openCriteria.length} remaining open`);
@@ -4212,9 +4446,11 @@ const commands = {
     const plan = onePlan();
     const base = resolveDiffBase(repoRoot, plan);
     const maxFileLines = Number(
-      opts['max-file-lines'] || config.packMaxFileLines || 120,
+      opts['max-file-lines'] || (opts.compact ? 40 : config.packMaxFileLines || 120),
     );
-    const maxLines = Number(opts['max-lines'] || config.packMaxLines || 400);
+    const maxLines = Number(
+      opts['max-lines'] || (opts.compact ? 150 : config.packMaxLines || 400),
+    );
     const ignorePatterns = [
       ...DEFAULT_PACK_IGNORE,
       ...(config.packIgnore || []),
@@ -4366,6 +4602,10 @@ const commands = {
         ...(reviewerModel ? [`Model: ${reviewerModel}`] : []),
         `Verify Command: \`${verifyCmd}\``,
         '',
+        '## Review Protocol',
+        `1. Start with the review packet and embedded test verification: \`node scripts/ticket.mjs pack "${plan.rel}" --test${resolvedVerify?.tier && resolvedVerify.tier !== 'test' ? ` --tier ${resolvedVerify.tier}` : ''}\`.`,
+        '2. If the packet leaves a specific correctness concern unresolved, inspect only the relevant caller, test, symbol, or diff hunk read-only. Name the concern and cite the evidence.',
+        '',
         '## Acceptance Criteria to Verify',
         criteria,
       ];
@@ -4385,7 +4625,8 @@ const commands = {
         '4. Code Quality & Standards: Does the change conform to repository standards with clean hygiene?',
         '',
         '## Verdict Stamp Instructions',
-        `Run: node scripts/ticket.mjs review ${plan.rel} --agent <you> [--reviewer-id <subagent-id>] [--model <model-id>] --verdict <pass|warn|block> --summary "<concise findings>"`,
+        'For pass or warn, a reviewer using the same client identity as the implementer must record an independent session or sub-agent with `--reviewer-id`. Reviewers using a different client identity omit it.',
+        `Run: node scripts/ticket.mjs review "${plan.rel}" --agent <you> --reviewer-id <independent-session-id> [--model <model-id>] --verdict <pass|warn|block> --summary "<concise findings>"`,
         'Or dual-pass: --standards <pass|warn|block> --spec <pass|warn|block>',
       );
 
@@ -4791,6 +5032,12 @@ const commands = {
       if (hasTicket(plan.meta.ticket)) {
         console.log(`Dry run: close ticket ${plan.meta.ticket}`);
       }
+      if (opts.archive) {
+        const month = plan.meta.completedAt?.slice(0, 7) || today().slice(0, 7);
+        console.log(
+          `Dry run: archive ${plan.rel} -> ${(config.plansDir || 'docs/plans')}/archive/${month}/${basename(plan.full)}`,
+        );
+      }
       return;
     }
 
@@ -4812,6 +5059,19 @@ const commands = {
       console.log(`Ticket set to Done: ${plan.meta.ticket}`);
     }
     autoCaptureBugLesson(plan);
+    if (opts.archive && existsSync(plan.full)) {
+      const month = plan.meta.completedAt?.slice(0, 7) || today().slice(0, 7);
+      const archiveDir = join(repoRoot, config.plansDir || 'docs/plans', 'archive', month);
+      const destFile = join(archiveDir, basename(plan.full));
+      const relDest = relative(repoRoot, destFile).replace(/\\/g, '/');
+      mkdirSync(archiveDir, { recursive: true });
+      try {
+        git(['mv', plan.rel, relDest]);
+      } catch {
+        renameSync(plan.full, destFile);
+      }
+      console.log(`Archived: ${plan.rel} -> ${relDest}`);
+    }
   },
 
   async 'ci-check'() {
@@ -5207,19 +5467,37 @@ const commands = {
         '  done',
         'done',
         '',
-        'if [ -f "scripts/ticket.mjs" ]; then',
-        '  node scripts/ticket.mjs check >/dev/null 2>&1',
-        '  if [ $? -ne 0 ]; then',
-        '    echo "Note: Active plan check did not pass yet. CI will enforce plan completion on PR."',
-        '  fi',
-        '  if [ -n "$pushed_head" ]; then',
-        '    node scripts/ticket.mjs verify --pre-push --pushed-head "$pushed_head"',
-        '    rc=$?',
-        '    if [ $rc -ne 0 ]; then',
-        '      exit $rc',
-        '    fi',
-        '  fi',
-        'fi',
+        ...(config.mode === 'universal'
+          ? [
+              'if command -v adw >/dev/null 2>&1; then',
+              '  adw check >/dev/null 2>&1',
+              '  if [ $? -ne 0 ]; then',
+              '    echo "Note: Active plan check did not pass yet. CI will enforce plan completion on PR."',
+              '  fi',
+              '  if [ -n "$pushed_head" ]; then',
+              '    adw verify --pre-push --pushed-head "$pushed_head"',
+              '    rc=$?',
+              '    if [ $rc -ne 0 ]; then',
+              '      exit $rc',
+              '    fi',
+              '  fi',
+              'fi',
+            ]
+          : [
+              'if [ -f "scripts/ticket.mjs" ]; then',
+              '  node scripts/ticket.mjs check >/dev/null 2>&1',
+              '  if [ $? -ne 0 ]; then',
+              '    echo "Note: Active plan check did not pass yet. CI will enforce plan completion on PR."',
+              '  fi',
+              '  if [ -n "$pushed_head" ]; then',
+              '    node scripts/ticket.mjs verify --pre-push --pushed-head "$pushed_head"',
+              '    rc=$?',
+              '    if [ $rc -ne 0 ]; then',
+              '      exit $rc',
+              '    fi',
+              '  fi',
+              'fi',
+            ]),
         '',
         'exit 0',
       ].join('\n');
@@ -5826,14 +6104,19 @@ const commands = {
   async doctor() {
     const dirs = opts.fleet ? getKnownRepoDirs() : [repoRoot];
     console.log(
-      `=== AI-Dev-Workflow Doctor (${dirs.length} repo${dirs.length === 1 ? '' : 's'}) ===\n`,
+      `=== AI-Dev-Workflow Doctor (${dirs.length} repo${dirs.length === 1 ? '' : 's'}) ===${opts.compact ? '' : '\n'}`,
     );
+    const compactRows = [];
 
     for (const dir of dirs) {
       const name = basename(dir);
       const isGit = existsSync(join(dir, '.git'));
       if (!isGit) {
-        console.log(`[${name}] NOT A GIT REPOSITORY\n`);
+        if (opts.compact) {
+          compactRows.push({ repo: name, branch: '-', sync: 'no-git', inv: '-', warn: 'not a git repo' });
+        } else {
+          console.log(`[${name}] NOT A GIT REPOSITORY\n`);
+        }
         continue;
       }
 
@@ -5888,18 +6171,53 @@ const commands = {
         !process.env.NOTION_TOKEN && !readEnvToken(join(dir, '.env'))
       );
 
-      const syncCheck = spawnSync(process.execPath, [
-        join(here, 'sync.mjs'), dir, '--check', '--bundle-only',
-      ], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
-      const syncDrift = syncCheck.status === 0 ? 'synced to local bundle' :
-        syncCheck.status === 1 ? 'drift detected' : 'incomplete (run sync --check)';
+      const isUniversalRepo = repoCfg.mode === 'universal';
+      let syncStatus = 0;
+      let syncDrift = 'synced to local bundle';
+      if (isUniversalRepo) {
+        const wfPath = join(dir, '.github', 'workflows', 'plan-check.yml');
+        const hasCaller =
+          existsSync(wfPath) && /reusable-plan-check\.yml/.test(readFileSync(wfPath, 'utf8'));
+        syncStatus = hasCaller ? 0 : 1;
+        syncDrift = hasCaller
+          ? 'universal (reusable CI caller)'
+          : 'missing reusable plan-check.yml caller';
+      } else {
+        const syncCheck = spawnSync(process.execPath, [
+          join(here, 'sync.mjs'), dir, '--check', '--bundle-only',
+        ], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
+        syncStatus = syncCheck.status;
+        syncDrift = syncCheck.status === 0 ? 'synced to local bundle' :
+          syncCheck.status === 1 ? 'drift detected' : 'incomplete (run sync --check)';
+      }
 
+      const inv = runInvariants(repoCfg, dir);
+      const protectedList = repoCfg.protectedBranches || ['main', 'master', 'develop'];
+      const dirtyProtected = protectedList.includes(branch) && dirty > 0;
+      if (opts.compact) {
+        const invShort = inv.total ? (inv.passed ? `${inv.total}/${inv.total}` : 'FAIL') : 'none';
+        const warns = [
+          dirtyProtected ? `dirty ${branch}(${dirty})` : dirty > 0 ? `dirty(${dirty})` : '',
+          !inv.passed ? inv.failures[0] : '',
+        ]
+          .filter(Boolean)
+          .join('; ') || 'ok';
+        compactRows.push({
+          repo: name,
+          branch,
+          sync: isUniversalRepo
+            ? syncStatus === 0 ? 'universal' : 'DRIFT'
+            : syncStatus === 0 ? 'synced' : syncStatus === 1 ? 'DRIFT' : 'ERR',
+          inv: invShort,
+          warn: warns.slice(0, 48),
+        });
+        continue;
+      }
       console.log(`Repo:      ${name} (${dir})`);
       console.log(
         `Branch:    ${branch} (${dirty === 0 ? 'clean' : `${dirty} uncommitted file(s)`})`,
       );
-      const protectedList = repoCfg.protectedBranches || ['main', 'master', 'develop'];
-      if (protectedList.includes(branch) && dirty > 0) {
+      if (dirtyProtected) {
         console.log(
           `Warning:   Protected branch "${branch}" has ${dirty} uncommitted file(s)`,
         );
@@ -5916,7 +6234,6 @@ const commands = {
       console.log(
         `Review:    ${isRequireReview(repoCfg) ? (isAllowSelfReview(repoCfg) ? 'required (self-review override allowed)' : 'required (independent sub-agent / second model; self-review blocked)') : 'DISABLED (requireReview: false)'}`,
       );
-      const inv = runInvariants(repoCfg, dir);
       console.log(
         `Invariants:${inv.total ? (inv.passed ? ` ${inv.total}/${inv.total} passed` : ` FAILED (${inv.failures[0]})`) : ' none configured'}`,
       );
@@ -5938,6 +6255,18 @@ const commands = {
         console.log(`Verify:    ${tierEntries[0][1]}`);
       }
       console.log('---');
+    }
+    if (opts.compact) {
+      printTable(
+        [
+          { key: 'repo', label: 'Repo' },
+          { key: 'branch', label: 'Branch' },
+          { key: 'sync', label: 'Sync' },
+          { key: 'inv', label: 'Inv' },
+          { key: 'warn', label: 'Status' },
+        ],
+        compactRows,
+      );
     }
   },
 
@@ -5977,8 +6306,20 @@ const commands = {
     }
 
     if (opts.all) {
-      console.log(`Running all verification tiers: ${tierKeys.join(' -> ')}\n`);
+      if (!opts.quiet) console.log(`Running all verification tiers: ${tierKeys.join(' -> ')}\n`);
       for (const t of tierKeys) {
+        const t0 = Date.now();
+        if (opts.quiet) {
+          const res = runVerifyCmd(tiers[t], { captureOutput: true, silent: true });
+          const elapsed = `${((Date.now() - t0) / 1000).toFixed(1)}s`;
+          if (!res.ok) {
+            const tail = tailLines(res.output, 20);
+            if (tail) console.error(tail);
+            fail(`verification tier "${t}" failed (exit ${res.status})`);
+          }
+          console.log(`✓ Verification (${t}) passed (${elapsed})`);
+          continue;
+        }
         console.log(`=== Tier: ${t} (${tiers[t]}) ===`);
         try {
           execSync(tiers[t], {
@@ -5993,7 +6334,7 @@ const commands = {
         }
       }
       if (pushSnapshot) assertPrSnapshot(pushSnapshot.branch, pushSnapshot.head, 'pre-push verification');
-      console.log('All verification tiers passed.');
+      if (!opts.quiet) console.log('All verification tiers passed.');
       return;
     }
 
@@ -6003,6 +6344,20 @@ const commands = {
       fail(
         `unknown verification tier "${requestedTier}". Available tiers: ${tierKeys.join(', ')}`,
       );
+    }
+
+    if (opts.quiet) {
+      const t0 = Date.now();
+      const res = runVerifyCmd(resolved.cmd, { captureOutput: true, silent: true });
+      const elapsed = `${((Date.now() - t0) / 1000).toFixed(1)}s`;
+      if (!res.ok) {
+        const tail = tailLines(res.output, 20);
+        if (tail) console.error(tail);
+        fail(`verification (${resolved.tier}) failed (exit ${res.status})`);
+      }
+      if (pushSnapshot) assertPrSnapshot(pushSnapshot.branch, pushSnapshot.head, 'pre-push verification');
+      console.log(`✓ Verification (${resolved.tier}) passed (${elapsed})`);
+      return;
     }
 
     console.log(`Running verification (${resolved.tier}): ${resolved.cmd}...`);
@@ -6593,22 +6948,6 @@ const commands = {
       && !worktreePlanClosed(plan);
     const dashboardActive = (item) =>
       active(item) || (item.entry !== main && item.plan.meta.status === 'in-progress');
-    const printTable = (columns, rows) => {
-      const widths = Object.fromEntries(
-        columns.map((c) => [c.key, Math.max(c.label.length, ...rows.map((r) => String(r[c.key]).length))]),
-      );
-      const formatRow = (obj, isHeader = false) =>
-        columns
-          .map((c) => {
-            const val = String(isHeader ? c.label : obj[c.key]);
-            return c.align === 'right' ? val.padStart(widths[c.key]) : val.padEnd(widths[c.key]);
-          })
-          .join('  ');
-      const headerLine = formatRow(null, true);
-      console.log(headerLine);
-      console.log('-'.repeat(headerLine.length));
-      for (const r of rows) console.log(formatRow(r));
-    };
 
     if (opts.spawn || opts.files[0] === 'spawn') {
       const targetPlans = specifiedPlans.length
@@ -6850,6 +7189,27 @@ const commands = {
       if (opts.json) {
         return console.log(JSON.stringify(s, null, 2));
       }
+      if (opts.compact) {
+        printTable(
+          [
+            { key: 'repo', label: 'Repo' },
+            { key: 'plans', label: 'Plans', align: 'right' },
+            { key: 'cycle', label: 'Cycle(med)' },
+            { key: 'reviews', label: 'Pass%' },
+            { key: 'escaped', label: 'Escaped' },
+          ],
+          [
+            {
+              repo: s.repo,
+              plans: String(s.totalPlans),
+              cycle: s.cycleTimeDays.median !== null ? `${s.cycleTimeDays.median}d` : '-',
+              reviews: `${s.reviews.passRate}%`,
+              escaped: String(s.escapedDefects.length),
+            },
+          ],
+        );
+        return;
+      }
       printRepoStatsReport(s);
       return;
     }
@@ -6942,6 +7302,26 @@ const commands = {
 
     if (opts.json) {
       return console.log(JSON.stringify(fleetSummary, null, 2));
+    }
+    if (opts.compact) {
+      console.log(`=== Fleet Workflow Stats (${perRepo.length} repos, ${days || 'all'}d) ===`);
+      printTable(
+        [
+          { key: 'repo', label: 'Repo' },
+          { key: 'plans', label: 'Plans', align: 'right' },
+          { key: 'cycle', label: 'Cycle(med)' },
+          { key: 'reviews', label: 'Pass%' },
+          { key: 'escaped', label: 'Escaped' },
+        ],
+        perRepo.map((r) => ({
+          repo: r.repo,
+          plans: String(r.totalPlans),
+          cycle: r.cycleTimeDays.median !== null ? `${r.cycleTimeDays.median}d` : '-',
+          reviews: `${r.reviews.passRate}%`,
+          escaped: String(r.escapedDefects.length),
+        })),
+      );
+      return;
     }
     printRepoStatsReport(fleetSummary, { isFleet: true });
   },
