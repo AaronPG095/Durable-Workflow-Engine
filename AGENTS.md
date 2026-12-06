@@ -26,3 +26,8 @@ Use `response-style` for GFM, file links, and decision cards.
 
 If `adw` fails, stop and report. Detailed flags: `dev-workflow` skill & `README.md`.
 Pre-push guardrail: `adw hook install`. Universal CLI: `AI-Dev-Workflow`.
+
+## Durable Workflow Engine ticketing
+
+In Notion mode, use the workflow CLI to create and update tickets. If a ticket command fails, stop at that step and report the error.
+>>>>>>> origin/main
